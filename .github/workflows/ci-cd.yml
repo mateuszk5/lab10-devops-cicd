@@ -132,20 +132,20 @@ jobs:
         if: needs.detect-context.outputs.run_monolith == 'true'
         run: |
           VER="${{ needs.detect-context.outputs.version }}"
-          IMG="${{ env.IMAGE_PREFIX }}/monolith"
-          docker build --build-arg APP_VERSION="$VER" -t "$IMG:$VER" -t "$IMG:latest" ./monolith
-          docker push "$IMG:$VER"
-          docker push "$IMG:latest"
+          IMG="${{ env.IMAGE_PREFIX }}"
+          docker build --build-arg APP_VERSION="$VER" -t "$IMG:monolith-$VER" -t "$IMG:monolith-latest" ./monolith
+          docker push "$IMG:monolith-$VER"
+          docker push "$IMG:monolith-latest"
 
       - name: Budowanie i publikacja obrazow Microservices do GHCR
         if: needs.detect-context.outputs.run_microservices == 'true'
         run: |
           VER="${{ needs.detect-context.outputs.version }}"
+          IMG="${{ env.IMAGE_PREFIX }}"
           for svc in users-service orders-service api-gateway; do
-            IMG="${{ env.IMAGE_PREFIX }}/${svc}"
-            docker build -t "$IMG:$VER" -t "$IMG:latest" "./microservices/${svc}"
-            docker push "$IMG:$VER"
-            docker push "$IMG:latest"
+            docker build -t "$IMG:${svc}-$VER" -t "$IMG:${svc}-latest" "./microservices/${svc}"
+            docker push "$IMG:${svc}-$VER"
+            docker push "$IMG:${svc}-latest"
           done
 
   deploy-test:
@@ -154,7 +154,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: test
-      url: https://github.com/${{ github.repository }}/pkgs/container/lab10-devops-cicd%2Fmonolith
+      url: https://github.com/${{ github.repository }}/pkgs/container/lab10-devops-cicd
     steps:
       - uses: actions/checkout@v4
 
@@ -180,7 +180,7 @@ jobs:
         if: needs.detect-context.outputs.run_monolith == 'true'
         run: |
           VER="${{ needs.detect-context.outputs.version }}"
-          IMG="${{ env.IMAGE_PREFIX }}/monolith:${VER}"
+          IMG="${{ env.IMAGE_PREFIX }}:monolith-${VER}"
           docker pull "$IMG"
           docker run -d --name test-monolith -p 3000:3000 -e APP_ENV=test -e APP_VERSION="$VER" "$IMG"
           sleep 2
@@ -224,7 +224,7 @@ jobs:
       - name: Wdrozenie produkcyjne (weryfikacja obrazow z GHCR)
         run: |
           VER="${{ needs.detect-context.outputs.version }}"
-          IMG="${{ env.IMAGE_PREFIX }}/monolith:${VER}"
+          IMG="${{ env.IMAGE_PREFIX }}:monolith-${VER}"
           docker pull "$IMG"
           docker run -d --name prod-monolith -p 3000:3000 -e APP_ENV=production -e APP_VERSION="$VER" "$IMG"
           sleep 2
