@@ -1,0 +1,255 @@
+name: Lab 10 DevOps CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - feature/monolith
+      - feature/microservices
+      - feature/web
+  workflow_dispatch:
+    inputs:
+      target_app:
+        description: 'Typ aplikacji do zbudowania i wdrozenia'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - monolith
+          - microservices
+          - web
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/lab10-devops-cicd
+
+jobs:
+  detect-context:
+    name: 1. Detekcja galezi i wersji
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      run_monolith: ${{ steps.meta.outputs.run_monolith }}
+      run_microservices: ${{ steps.meta.outputs.run_microservices }}
+      run_web: ${{ steps.meta.outputs.run_web }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          BASE_VER=$(tr -d '[:space:]' < VERSION)
+          VERSION="${BASE_VER}.${GITHUB_RUN_NUMBER}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          BRANCH="${GITHUB_REF_NAME}"
+          INPUT_APP="${{ github.event.inputs.target_app || '' }}"
+
+          MONOLITH=false
+          MICRO=false
+          WEB=false
+
+          if [ "$INPUT_APP" = "monolith" ] || [ "$BRANCH" = "feature/monolith" ]; then
+            MONOLITH=true
+          elif [ "$INPUT_APP" = "microservices" ] || [ "$BRANCH" = "feature/microservices" ]; then
+            MICRO=true
+          elif [ "$INPUT_APP" = "web" ] || [ "$BRANCH" = "feature/web" ]; then
+            WEB=true
+          else
+            MONOLITH=true
+            MICRO=true
+            WEB=true
+          fi
+
+          echo "run_monolith=${MONOLITH}" >> "$GITHUB_OUTPUT"
+          echo "run_microservices=${MICRO}" >> "$GITHUB_OUTPUT"
+          echo "run_web=${WEB}" >> "$GITHUB_OUTPUT"
+          echo "Branch=${BRANCH}, Version=${VERSION}, Monolith=${MONOLITH}, Microservices=${MICRO}, Web=${WEB}"
+
+  build-and-test:
+    name: 2. Build & Test (Unit + Integration)
+    needs: detect-context
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Testy jednostkowe i integracyjne - Monolith
+        if: needs.detect-context.outputs.run_monolith == 'true'
+        run: |
+          cd monolith
+          npm run test:unit
+          npm run test:integration
+
+      - name: Testy jednostkowe i integracyjne - Microservices
+        if: needs.detect-context.outputs.run_microservices == 'true'
+        run: |
+          (cd microservices/users-service && npm test)
+          (cd microservices/orders-service && npm test)
+          (cd microservices/api-gateway && npm test)
+
+      - name: Testy jednostkowe - Web App
+        if: needs.detect-context.outputs.run_web == 'true'
+        run: |
+          cd web-app
+          npm test
+
+      - name: Uruchomienie skryptu budujacego artefakty (build.sh)
+        run: |
+          chmod +x scripts/build.sh
+          APP_VERSION="${{ needs.detect-context.outputs.version }}" ./scripts/build.sh
+
+      - name: Upload artefaktow paczek (.tar.gz + SHA256SUMS)
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-packages-${{ needs.detect-context.outputs.version }}
+          path: artifacts/
+
+  delivery:
+    name: 3. Delivery (GHCR Docker Registry & Packages)
+    needs: [detect-context, build-and-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Logowanie do GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Budowanie i publikacja obrazu Monolith do GHCR
+        if: needs.detect-context.outputs.run_monolith == 'true'
+        run: |
+          VER="${{ needs.detect-context.outputs.version }}"
+          IMG="${{ env.IMAGE_PREFIX }}-monolith"
+          docker build --build-arg APP_VERSION="$VER" -t "$IMG:$VER" -t "$IMG:latest" ./monolith
+          docker push "$IMG:$VER"
+          docker push "$IMG:latest"
+
+      - name: Budowanie i publikacja obrazow Microservices do GHCR
+        if: needs.detect-context.outputs.run_microservices == 'true'
+        run: |
+          VER="${{ needs.detect-context.outputs.version }}"
+          for svc in users-service orders-service api-gateway; do
+            IMG="${{ env.IMAGE_PREFIX }}-${svc}"
+            docker build -t "$IMG:$VER" -t "$IMG:latest" "./microservices/${svc}"
+            docker push "$IMG:$VER"
+            docker push "$IMG:latest"
+          done
+
+  deploy-test:
+    name: 4. Deploy Automatyczny -> Srodowisko TEST
+    needs: [detect-context, delivery]
+    runs-on: ubuntu-latest
+    environment:
+      name: test
+      url: https://github.com/${{ github.repository }}/pkgs/container/lab10-devops-cicd-monolith
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pobranie artefaktow z poprzedniego etapu i weryfikacja sum kontrolnych
+        uses: actions/download-artifact@v4
+        with:
+          name: app-packages-${{ needs.detect-context.outputs.version }}
+          path: downloaded-artifacts/
+
+      - name: Weryfikacja pobranych artefaktow
+        run: |
+          ls -lh downloaded-artifacts/
+          (cd downloaded-artifacts && sha256sum -c SHA256SUMS.txt)
+
+      - name: Logowanie do GHCR i pobranie obrazow (Pull Test)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Wdrozenie testowe Monolith + Smoke Test
+        if: needs.detect-context.outputs.run_monolith == 'true'
+        run: |
+          VER="${{ needs.detect-context.outputs.version }}"
+          IMG="${{ env.IMAGE_PREFIX }}-monolith:${VER}"
+          docker pull "$IMG"
+          docker run -d --name test-monolith -p 3000:3000 -e APP_ENV=test -e APP_VERSION="$VER" "$IMG"
+          sleep 2
+          curl -fsS http://localhost:3000/health
+          curl -fsS http://localhost:3000/api/info
+          docker rm -f test-monolith
+
+      - name: Wdrozenie testowe Microservices (Docker Compose) + Smoke Test
+        if: needs.detect-context.outputs.run_microservices == 'true'
+        run: |
+          VER="${{ needs.detect-context.outputs.version }}"
+          export APP_VERSION="$VER"
+          docker compose -f microservices/docker-compose.yml up -d --build
+          sleep 3
+          curl -fsS http://localhost:4000/health
+          curl -fsS http://localhost:4000/api/overview
+          docker compose -f microservices/docker-compose.yml down
+
+  deploy-prod:
+    name: 5. Deploy Manualny -> Srodowisko PRODUCTION
+    needs: [detect-context, deploy-test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://github.com/${{ github.repository }}/actions
+    steps:
+      - name: Logowanie do GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pobranie artefaktow produkcyjnych
+        uses: actions/download-artifact@v4
+        with:
+          name: app-packages-${{ needs.detect-context.outputs.version }}
+          path: prod-artifacts/
+
+      - name: Wdrozenie produkcyjne (weryfikacja obrazow z GHCR)
+        run: |
+          VER="${{ needs.detect-context.outputs.version }}"
+          IMG="${{ env.IMAGE_PREFIX }}-monolith:${VER}"
+          docker pull "$IMG"
+          docker run -d --name prod-monolith -p 3000:3000 -e APP_ENV=production -e APP_VERSION="$VER" "$IMG"
+          sleep 2
+          curl -fsS http://localhost:3000/api/info
+          docker rm -f prod-monolith
+          ls -lh prod-artifacts/
+
+  notify:
+    name: 6. Powiadomienie ntfy.sh
+    needs: [detect-context, build-and-test, delivery, deploy-test, deploy-prod]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wyslanie powiadomienia do ntfy.sh/lab10_devops
+        run: |
+          if [ "${{ needs.deploy-test.result }}" = "success" ] && { [ "${{ needs.deploy-prod.result }}" = "success" ] || [ "${{ needs.deploy-prod.result }}" = "skipped" ]; }; then
+            STATUS="SUCCESS"
+            TAGS="white_check_mark,rocket"
+            PRIORITY="default"
+          else
+            STATUS="FAILURE"
+            TAGS="rotating_light,x"
+            PRIORITY="high"
+          fi
+
+          curl -fsS \
+            -H "Title: Lab10 CI/CD [$STATUS] - ${{ github.ref_name }}" \
+            -H "Priority: $PRIORITY" \
+            -H "Tags: $TAGS" \
+            -H "Click: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            -d "Wersja: ${{ needs.detect-context.outputs.version }} | Galaz: ${{ github.ref_name }} | Test: ${{ needs.deploy-test.result }} | Prod: ${{ needs.deploy-prod.result }}" \
+            https://ntfy.sh/lab10_devops

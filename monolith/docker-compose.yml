@@ -1,0 +1,14 @@
+services:
+  monolith:
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-1.0.0}
+    image: lab10-monolith:${APP_VERSION:-1.0.0}
+    container_name: lab10-monolith-app
+    environment:
+      - APP_ENV=${APP_ENV:-local}
+      - APP_VERSION=${APP_VERSION:-1.0.0}
+    ports:
+      - "3000:3000"
+    restart: unless-stopped

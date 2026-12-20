@@ -1,0 +1,37 @@
+services:
+  users-service:
+    build: ./users-service
+    image: lab10-users-service:${APP_VERSION:-1.0.0}
+    container_name: lab10-users-service
+    ports:
+      - "4001:4001"
+    networks:
+      - microservices-net
+
+  orders-service:
+    build: ./orders-service
+    image: lab10-orders-service:${APP_VERSION:-1.0.0}
+    container_name: lab10-orders-service
+    ports:
+      - "4002:4002"
+    networks:
+      - microservices-net
+
+  api-gateway:
+    build: ./api-gateway
+    image: lab10-api-gateway:${APP_VERSION:-1.0.0}
+    container_name: lab10-api-gateway
+    environment:
+      - USERS_URL=http://users-service:4001
+      - ORDERS_URL=http://orders-service:4002
+    ports:
+      - "4000:4000"
+    depends_on:
+      - users-service
+      - orders-service
+    networks:
+      - microservices-net
+
+networks:
+  microservices-net:
+    driver: bridge

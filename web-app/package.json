@@ -1,0 +1,8 @@
+{
+  "name": "lab10-web-app",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "node build.js",
+    "test": "node --test tests/unit.test.js"
+  }
+}
