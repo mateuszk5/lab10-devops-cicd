@@ -15,7 +15,7 @@ echo "[2/3] Building and packaging web-app..."
 tar -czf "${OUT_DIR}/web-app-${APP_VERSION}.tar.gz" -C web-app/dist .
 
 echo "[3/3] Creating checksums..."
-sha256sum "${OUT_DIR}"/*.tar.gz > "${OUT_DIR}/SHA256SUMS.txt"
+(cd "${OUT_DIR}" && sha256sum *.tar.gz > SHA256SUMS.txt)
 
 echo "=== Build complete ==="
 ls -lh "${OUT_DIR}"
